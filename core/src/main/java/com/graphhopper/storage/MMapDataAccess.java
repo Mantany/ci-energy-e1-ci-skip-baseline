@@ -187,7 +187,7 @@ public final class MMapDataAccess extends AbstractDataAccess {
 
     @Override
     public boolean loadExisting() {
-        if (segments.size() > 0)
+        if (!segments.isEmpty())
             throw new IllegalStateException("already initialized");
 
         if (isClosed())
@@ -307,12 +307,10 @@ public final class MMapDataAccess extends AbstractDataAccess {
         if (delta > 0) {
             length -= delta;
             bb1.put(index, values, 0, length);
-        } else {
-            bb1.put(index, values, 0, length);
-        }
-        if (delta > 0) {
             final ByteBuffer bb2 = segments.get(bufferIndex + 1);
             bb2.put(0, values, length, delta);
+        } else {
+            bb1.put(index, values, 0, length);
         }
     }
 

@@ -34,7 +34,12 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public class KVStorage {
 
-    private static final long EMPTY_POINTER = 0, START_POINTER = 1;
+    private static final long EMPTY_POINTER = 0;
+    // Align entries to 4-byte boundaries. This allows storing pointer >> 2 externally,
+    // giving 4x the addressable space when the caller stores pointers as unsigned int.
+    private static final int ALIGNMENT = 4;
+    private static final int ALIGNMENT_SHIFT = 2;
+    private static final long START_POINTER = ALIGNMENT;
     // Store the key index in 2 bytes. Use first 2 bits for marking fwd+bwd existence.
     static final int MAX_UNIQUE_KEYS = (1 << 14);
     // Store string value as byte array and store the length into 1 byte
@@ -224,7 +229,7 @@ public class KVStorage {
 
         // This is a very important "compression" mechanism because one OSM way is split into multiple edges and so we
         // can often re-use the serialized key-value pairs of the previous edge.
-        if (entries.equals(lastEntries)) return lastEntryPointer;
+        if (entries.equals(lastEntries)) return lastEntryPointer >> ALIGNMENT_SHIFT;
 
         int entryCount = 0;
         for (Map.Entry<String, KValue> kv : entries.entrySet()) {
@@ -253,7 +258,11 @@ public class KVStorage {
         bytePointer = setKVList(bytePointer, entries);
         if (bytePointer < 0)
             throw new IllegalStateException("Negative bytePointer in KVStorage");
-        return lastEntryPointer;
+        // Pad to next alignment boundary
+        long remainder = bytePointer % ALIGNMENT;
+        if (remainder != 0)
+            bytePointer += ALIGNMENT - remainder;
+        return lastEntryPointer >> ALIGNMENT_SHIFT;
     }
 
     public Map<String, KValue> getAll(final long entryPointer) {
@@ -262,11 +271,12 @@ public class KVStorage {
 
         if (entryPointer == EMPTY_POINTER) return Collections.emptyMap();
 
-        int keyCount = vals.getByte(entryPointer) & 0xFF;
+        long byteOffset = entryPointer << ALIGNMENT_SHIFT;
+        int keyCount = vals.getByte(byteOffset) & 0xFF;
         if (keyCount == 0) return Collections.emptyMap();
 
         Map<String, KValue> map = new LinkedHashMap<>();
-        long tmpPointer = entryPointer + 1;
+        long tmpPointer = byteOffset + 1;
         AtomicInteger sizeOfObject = new AtomicInteger();
         for (int i = 0; i < keyCount; i++) {
             int currentKeyIndexRaw = Short.toUnsignedInt(vals.getShort(tmpPointer));
@@ -300,11 +310,12 @@ public class KVStorage {
 
         if (entryPointer == EMPTY_POINTER) return Collections.emptyMap();
 
-        int keyCount = vals.getByte(entryPointer) & 0xFF;
+        long byteOffset = entryPointer << ALIGNMENT_SHIFT;
+        int keyCount = vals.getByte(byteOffset) & 0xFF;
         if (keyCount == 0) return Collections.emptyMap();
 
         HashMap<String, Object> map = new HashMap<>(keyCount);
-        long tmpPointer = entryPointer + 1;
+        long tmpPointer = byteOffset + 1;
         AtomicInteger sizeOfObject = new AtomicInteger();
         for (int i = 0; i < keyCount; i++) {
             int currentKeyIndexRaw = Short.toUnsignedInt(vals.getShort(tmpPointer));
@@ -417,17 +428,18 @@ public class KVStorage {
         Integer keyIndex = keyToIndex.get(key);
         if (keyIndex == null) return null; // key wasn't stored before
 
-        int keyCount = vals.getByte(entryPointer) & 0xFF;
+        long byteOffset = entryPointer << ALIGNMENT_SHIFT;
+        int keyCount = vals.getByte(byteOffset) & 0xFF;
         if (keyCount == 0) return null; // no entries
 
-        long tmpPointer = entryPointer + 1;
+        long tmpPointer = byteOffset + 1;
         for (int i = 0; i < keyCount; i++) {
             int currentKeyIndexRaw = Short.toUnsignedInt(vals.getShort(tmpPointer));
             boolean bwd = (currentKeyIndexRaw & 1) == 1;
             boolean fwd = (currentKeyIndexRaw & 2) == 2;
             int currentKeyIndex = currentKeyIndexRaw >>> 2;
 
-            assert currentKeyIndex < indexToKey.size() : "invalid key index " + currentKeyIndex + ">=" + indexToKey.size() + ", entryPointer=" + entryPointer + ", max=" + bytePointer;
+            assert currentKeyIndex < indexToKey.size() : "invalid key index " + currentKeyIndex + ">=" + indexToKey.size() + ", entryPointer=" + entryPointer + ", byteOffset=" + byteOffset + ", max=" + bytePointer;
             tmpPointer += 2;
             if ((!reverse && fwd || reverse && bwd) && currentKeyIndex == keyIndex) {
                 return deserializeObj(null, tmpPointer, indexToClass.get(keyIndex));
